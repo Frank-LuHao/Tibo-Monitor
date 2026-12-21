@@ -230,8 +230,11 @@ class Store:
                 if row["state"] != "analyzing":
                     continue
                 state = "failed" if row["attempts"] >= MAX_ATTEMPTS else "pending"
+                now = time.time()
+                # A failed post keeps its failure time in retry_at, so retry-failed can apply the 12h window.
+                retry_at = now if state == "failed" else now + 300 * 2 ** (row["attempts"] - 1)
                 db.execute("UPDATE posts SET state=?,retry_at=?,error=? WHERE id=?",
-                           (state, time.time() + 300 * 2 ** (row["attempts"] - 1), str(error)[-3000:], post["id"]))
+                           (state, retry_at, str(error)[-3000:], post["id"]))
                 if state == "failed":
                     failed_ids.append(post["id"])
             if failed_ids:
@@ -690,9 +693,13 @@ def main():
             print("Monitor is not running.")
     elif args.command == "retry-failed":
         store = Store(data)
+        cutoff = time.time() - 12 * 3600
         with store.connect() as db:
-            count = db.execute("UPDATE posts SET state='pending',attempts=0,retry_at=0 WHERE state='failed'").rowcount
-        print(f"Requeued {count} failed posts")
+            count = db.execute("UPDATE posts SET state='pending',attempts=0,retry_at=0 "
+                               "WHERE state='failed' AND retry_at>=?", (cutoff,)).rowcount
+            # Whatever is still 'failed' now failed more than 12h ago and is left alone.
+            stale = db.execute("SELECT COUNT(*) FROM posts WHERE state='failed'").fetchone()[0]
+        print(f"Requeued {count} failed posts; skipped {stale} older than 12h")
 
 
 if __name__ == "__main__":
