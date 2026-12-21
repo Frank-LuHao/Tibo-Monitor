@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import faulthandler
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -11,11 +12,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime, timezone, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -593,6 +597,10 @@ def analyze(posts, context, data, stop=None):
         command = [codex, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
                    "--color", "never", "--output-schema", str(ROOT / "analysis.schema.json"),
                    "-o", str(result_path), "-"]
+        if os.environ.get("TIBO_ANALYSIS_MODEL"):
+            command[2:2] = ["--model", os.environ["TIBO_ANALYSIS_MODEL"]]
+        if os.environ.get("TIBO_ANALYSIS_REASONING"):
+            command[2:2] = ["-c", "model_reasoning_effort=" + json.dumps(os.environ["TIBO_ANALYSIS_REASONING"])]
         with (Path(folder) / "stderr.log").open("wb") as err:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                     stderr=err, cwd=data, env=network_env(), creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0))
@@ -680,17 +688,85 @@ def process_batch(store, reports, stop, analyzer=analyze, enrich=enrich_context)
     return True
 
 
+@contextlib.contextmanager
+def run_diagnostics(data, stop, wake):
+    path = data / "lifecycle.json"
+    if path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous.get("stopped_at") is None:
+            logging.warning("previous_run_unclean run_id=%s pid=%s started_at=%s; exit cause unknown",
+                            previous.get("run_id"), previous.get("pid"), previous.get("started_at"))
+    state = {"run_id": uuid.uuid4().hex, "pid": os.getpid(), "ppid": os.getppid(),
+             "started_at": utc_now(), "stopped_at": None, "exit_reason": "running",
+             "python": sys.executable, "cwd": str(Path.cwd()),
+             "analysis_model": os.environ.get("TIBO_ANALYSIS_MODEL", "user_config"),
+             "analysis_reasoning": os.environ.get("TIBO_ANALYSIS_REASONING", "user_config")}
+    atomic_json(path, state)
+    logging.info("monitor_started %s", json.dumps(state))
+    handlers = {}
+
+    def request_stop(signum, frame):
+        state["exit_reason"] = signal.Signals(signum).name
+        state["signal_received_at"] = utc_now()
+        logging.warning("stop_signal signal=%s pid=%s ppid=%s", state["exit_reason"],
+                        os.getpid(), os.getppid())
+        atomic_json(path, state)
+        stop.set()
+        wake.set()
+
+    old_hook = threading.excepthook
+
+    def thread_error(args):
+        logging.critical("uncaught_thread_exception thread=%s", args.thread.name,
+                         exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        old_hook(args)
+
+    fault_path = data / "fault.log"
+    if fault_path.exists() and fault_path.stat().st_size > 1_000_000:
+        fault_path.replace(data / "fault.log.1")
+    with fault_path.open("a", encoding="utf-8") as fault:
+        fault.write("\nmonitor_started " + json.dumps(state) + "\n")
+        fault.flush()
+        faulthandler.enable(file=fault, all_threads=True)
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is not None:
+                handlers[signum] = signal.signal(signum, request_stop)
+        threading.excepthook = thread_error
+        try:
+            yield state
+        except BaseException as exc:
+            state["exit_reason"] = type(exc).__name__
+            logging.critical("monitor_uncaught_exception", exc_info=True)
+            raise
+        finally:
+            if state["exit_reason"] == "running":
+                state["exit_reason"] = "stop_request"
+            state["stopped_at"] = utc_now()
+            state["ppid_at_exit"] = os.getppid()
+            atomic_json(path, state)
+            logging.info("monitor_exit %s", json.dumps(state))
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+            threading.excepthook = old_hook
+            faulthandler.disable()
+
+
 def run(data, reports):
     global PROXY_ROUTER
     store = Store(data)
-    with InstanceLock(data / "instance.lock"):
+    stop = threading.Event()
+    wake = threading.Event()
+    with InstanceLock(data / "instance.lock"), run_diagnostics(data, stop, wake) as lifecycle:
         candidates = [p.strip() for p in os.environ.get("TIBO_PROXY_CANDIDATES", "").split(",") if p.strip()]
         PROXY_ROUTER = ProxyRouter(candidates, data / "proxy-route.json") if candidates else None
+        previous = store.meta()
+        if previous.get("started_at") and previous.get("stopped_at") is None:
+            logging.warning("previous_monitor_no_shutdown pid=%s last_poll_ok=%s; exit cause unknown",
+                            previous.get("pid"), previous.get("last_poll_ok"))
         (data / "stop.request").unlink(missing_ok=True)
         store.recover()
         store.put_meta(pid=os.getpid(), started_at=utc_now(), stopped_at=None, interval_seconds=INTERVAL)
-        stop = threading.Event()
-        wake = threading.Event()
 
         def worker():
             while not stop.is_set():
@@ -710,7 +786,7 @@ def run(data, reports):
         thread.start()
         next_poll = 0.0
         try:
-            while not (data / "stop.request").exists():
+            while not stop.is_set() and not (data / "stop.request").exists():
                 if time.monotonic() >= next_poll:
                     poll_started = time.monotonic()
                     delay = INTERVAL
@@ -730,18 +806,20 @@ def run(data, reports):
                     store.put_meta(next_poll_at_utc=datetime.fromtimestamp(
                         time.time() + max(0, next_poll - time.monotonic()), timezone.utc).isoformat())
                 atomic_json(data / "heartbeat.json", {"time": utc_now(), "pid": os.getpid(),
+                                                       "ppid": os.getppid(), "run_id": lifecycle["run_id"],
                                                        "analyzer_alive": thread.is_alive(), "stats": store.stats(),
                                                        "failure_mail": store.mail_stats(),
                                                        "reset_notification": store.notification_stats()})
-                time.sleep(2)
+                stop.wait(2)
         except KeyboardInterrupt:
-            pass
+            lifecycle["exit_reason"] = "KeyboardInterrupt"
         finally:
             stop.set()
             wake.set()
             thread.join(timeout=45)
             if thread.is_alive():
                 logging.error("Analyzer still stopping; pending jobs recover on restart")
+            lifecycle["analyzer_alive_at_exit"] = thread.is_alive()
             store.put_meta(stopped_at=utc_now())
             logging.info("monitor_stopped")
 
@@ -756,7 +834,9 @@ def main():
     data.mkdir(parents=True, exist_ok=True)
     if args.command == "run":
         handler = RotatingFileHandler(data / "monitor.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler])
+        logging.basicConfig(level=logging.INFO,
+                            format="%(asctime)s %(levelname)s pid=%(process)d thread=%(threadName)s %(message)s",
+                            handlers=[handler])
         run(data, args.reports_dir.resolve())
     elif args.command == "status":
         store = Store(data)
@@ -766,6 +846,10 @@ def main():
         heartbeat = data / "heartbeat.json"
         if heartbeat.exists():
             value["heartbeat"] = json.loads(heartbeat.read_text(encoding="utf-8"))
+        if (data / "lifecycle.json").exists():
+            value["lifecycle"] = json.loads((data / "lifecycle.json").read_text(encoding="utf-8"))
+        if (data / "proxy-route.json").exists():
+            value["proxy_route"] = json.loads((data / "proxy-route.json").read_text(encoding="utf-8"))
         print(json.dumps(value, ensure_ascii=False, indent=2))
     elif args.command == "stop":
         if is_running(data):

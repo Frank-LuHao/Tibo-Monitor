@@ -3,6 +3,9 @@
 ## 状态与恢复
 模型分析直接继承最近选择的代理，不依赖 FxTwitter 预检成功。外发通知仍保留只读预检及投递不明保护。
 
+异常停止诊断：`monitor.log` 按大小轮转，记录启动 PID/PPID、run_id、SIGTERM/SIGHUP/SIGINT、未捕获异常及线程异常；`lifecycle.json` 保留本次启动与退出原因，`status` 同时展示它。`fault.log` 保存 Python 致命崩溃的线程栈，超过 1 MB 在下次启动轮转。重启发现上次没有退出记录会标为 `previous_run_unclean`，旧版状态则记录 `previous_monitor_no_shutdown`。SIGKILL、断电或整个执行环境被清理可能没有退出日志；缺少记录只能证明未记录正常退出，不能据此判定根因或准确停止时间。
+
+需要独立于全局配置固定分析模型时，仅给监控进程设置 `TIBO_ANALYSIS_MODEL` 和 `TIBO_ANALYSIS_REASONING`；例如当前用户选择的 Luna High 对应 `gpt-6-luna` 和 `high`。不设置则继续继承用户配置；不要修改全局配置来影响其他聊天。启动日志和 `lifecycle.json` 会记录这两个运行参数。
 
 以同一任务工作目录执行 `scripts/monitor.py status`。系统文件锁对应 `running`；`heartbeat`、`last_poll_ok`、`next_poll_at_utc` 与队列统计辅助判断运行健康。历史 PID、heartbeat 和下次查询时间在停止后可能保留，不代表进程仍在运行。
 
