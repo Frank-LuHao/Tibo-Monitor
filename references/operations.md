@@ -16,7 +16,7 @@
 
 分析最多自动尝试三次，第一次失败等待约五分钟、第二次失败等待约十分钟，第三次失败保留为 `failed`。修复网络或登录问题后用 `retry-failed` 重新排队。崩溃时的 `analyzing` 任务在重启后恢复，报告写入完成后才标记 `done`。
 
-设置 `TIBO_MONITOR_FAILURE_EMAIL` 并取得用户对邮件通知的明确授权后，程序会在新任务第三次分析失败时，将同批进入 `failed` 的帖子合并为一封邮件。正文只包含失败背景、帖子链接、状态目录和是否重新排队的待决策事项；不发送原始模型日志。未配置收件人时，告警保留在本地队列。主动停止保留队列并退还本次尝试，不产生失败告警。已有历史 `failed` 不自动补发。
+设置 `TIBO_MONITOR_FAILURE_EMAIL` 并取得用户对邮件通知的明确授权后，程序会在新任务第三次分析失败后，将同批进入 `failed` 的帖子合并为一封邮件。未配置收件人时，告警保留在本地队列。正文只包含三次失败的背景、帖子链接、状态目录和是否重新排队的待决策事项；不发送原始模型日志。主动停止保留队列并退还本次尝试，不产生失败告警。已有历史 `failed` 不自动补发。
 
 正式监控必须在非沙箱本机环境启动（Codex 工具用 `require_escalated`），以便邮件子进程通过 `AGENTLY_WORKSPACE=codex agently-cli message +send ... --confirmed` 复用钥匙串授权。首次使用先阅读 `agently-mail` skill，在相同环境以 `AGENTLY_WORKSPACE=codex agently-cli +me` 检查授权；不要把测试邮件当作必要检查。邮件收件人通过 `TIBO_MONITOR_FAILURE_EMAIL` 配置，不要把个人邮箱或密钥写入仓库。
 飞书通知脚本路径通过 `TIBO_MONITOR_FEISHU_NOTIFY` 配置；未设置时不尝试外发，通知保留在本地队列。不要提交个人路径、webhook 或访问凭据。
