@@ -102,6 +102,15 @@ class MonitorTests(unittest.TestCase):
             self.fail("Model must not run with an empty queue")
         self.assertFalse(m.process_batch(self.store, self.data / "reports", threading.Event(), forbidden))
 
+    def test_analysis_env_does_not_depend_on_fxtwitter(self):
+        router = m.ProxyRouter(["http://127.0.0.1:7897"], self.data / "proxy.json")
+        with patch.object(m, "PROXY_ROUTER", router), patch.object(
+                router, "request", side_effect=m.HTTPError("https://example.test", 404, "Not Found", {}, None)) as request:
+            self.assertEqual(m.network_env()["https_proxy"], router.active)
+            request.assert_not_called()
+            with self.assertRaises(m.MailDeliveryError):
+                m.network_env(delivery=True)
+
     def test_success_writes_report_before_completion(self):
         self.store.ingest([post()])
         m.process_batch(self.store, self.data / "reports", threading.Event(),

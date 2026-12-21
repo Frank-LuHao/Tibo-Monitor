@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, ProxyHandler
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DATA = Path.cwd() / "work" / "tibo-monitor-runtime"
@@ -33,6 +33,7 @@ MAX_ATTEMPTS = 3
 FAILURE_EMAIL = os.environ.get("TIBO_MONITOR_FAILURE_EMAIL", "").strip()
 FEISHU_NOTIFY = os.environ.get("TIBO_MONITOR_FEISHU_NOTIFY", "").strip()
 ANNOUNCEMENT_WINDOW = 300
+PROXY_ROUTER = None
 RESET_CLASSES = {"confirmed", "announced", "quota_change", "discussion", "unrelated", "uncertain"}
 MACOS_BUNDLED_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 
@@ -78,6 +79,81 @@ def atomic_json(path, value):
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+class ProxyRouter:
+    """Try each configured proxy once for a read, retaining the working route."""
+    def __init__(self, candidates, state_path):
+        self.candidates = tuple(dict.fromkeys(candidates))
+        self.state_path = Path(state_path)
+        self.lock = threading.RLock()
+        self.active = self.candidates[0]
+        if self.state_path.exists():
+            saved = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if saved.get("active") in self.candidates:
+                self.active = saved["active"]
+        self.checks = {}
+
+    def request(self, req):
+        with self.lock:
+            errors = []
+            order = [self.active] + [p for p in self.candidates if p != self.active]
+            for proxy in order:
+                try:
+                    opener = build_opener(ProxyHandler({"http": proxy, "https": proxy}))
+                    # ProxyHandler mutates Request.host and tunnel state, even on failure.
+                    attempt = Request(req.full_url, data=req.data, headers=dict(req.header_items()),
+                                      method=req.get_method())
+                    with opener.open(attempt, timeout=15) as response:
+                        value = None if response.status == 204 else json.load(response)
+                    if value is not None and (not isinstance(value, dict) or value.get("code") != 200):
+                        raise ValueError("FxTwitter returned an invalid response")
+                except HTTPError as exc:
+                    # A rate limit or client error is not evidence of a bad proxy.
+                    if exc.code < 500:
+                        raise
+                    errors.append((proxy, exc))
+                except (OSError, URLError, ValueError) as exc:
+                    errors.append((proxy, exc))
+                else:
+                    self.checks[proxy] = {"ok": True, "checked_at_utc": utc_now()}
+                    if proxy != self.active:
+                        logging.warning("proxy_route_switched old=%s new=%s", self.active, proxy)
+                    self.active = proxy
+                    self.save(True)
+                    return value
+                self.checks[proxy] = {"ok": False, "checked_at_utc": utc_now(),
+                                      "error": str(errors[-1][1])[-500:]}
+                logging.warning("proxy_route_failed proxy=%s error=%s", proxy, errors[-1][1])
+            self.save(False)
+            raise URLError("All configured proxies failed: " + "; ".join(p + ": " + str(e) for p, e in errors))
+
+    def save(self, available):
+        atomic_json(self.state_path, {"active": self.active, "available": available,
+                                     "candidates": self.candidates, "checks": self.checks,
+                                     "updated_at_utc": utc_now()})
+
+    def child_env(self, preflight=True):
+        # Read-only preflight; never fail over by repeating an external write.
+        with self.lock:
+            if preflight:
+                self.request(Request(API + f"/profile/{HANDLE}/statuses",
+                                     headers={"User-Agent": "TiboLocalMonitor/1.0", "Accept": "application/json"}))
+            env = dict(os.environ)
+            for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                env[name] = self.active
+            return env
+
+
+def network_env(delivery=False):
+    if PROXY_ROUTER is None:
+        return dict(os.environ)
+    try:
+        return PROXY_ROUTER.child_env(preflight=delivery)
+    except Exception as exc:
+        if delivery:
+            raise MailDeliveryError("No working proxy before delivery: " + str(exc), retryable=True) from exc
+        raise
 
 
 class InstanceLock:
@@ -265,7 +341,8 @@ def send_failure_email(post_ids, data):
             f"帖子：\n{links}\n状态目录：{data}")
     command = [cli, "message", "+send", "--to", FAILURE_EMAIL,
                "--subject", "Tibo 监控：分析三次失败，需要处理", "--body", body, "--confirmed"]
-    env = dict(os.environ, AGENTLY_WORKSPACE="codex")
+    env = network_env(delivery=True)
+    env["AGENTLY_WORKSPACE"] = "codex"
     try:
         result = subprocess.run(command, env=env, capture_output=True, timeout=45)
     except subprocess.TimeoutExpired as exc:
@@ -331,7 +408,7 @@ def send_reset_notification(rows):
             message += "\n" + reset_time
     message += "\n原帖：" + latest["url"]
     try:
-        result = subprocess.run([FEISHU_NOTIFY, message], capture_output=True, timeout=20)
+        result = subprocess.run([FEISHU_NOTIFY, message], env=network_env(delivery=True), capture_output=True, timeout=20)
     except subprocess.TimeoutExpired as exc:
         raise MailDeliveryError("Feishu delivery timed out; check Feishu before retrying", uncertain=True) from exc
     except OSError as exc:
@@ -385,6 +462,8 @@ def request_json(path, params=None):
     url = API + path + (("?" + urlencode(params)) if params else "")
     req = Request(url, headers={"User-Agent": "TiboLocalMonitor/1.0 (personal low-frequency reader)",
                                 "Accept": "application/json"})
+    if PROXY_ROUTER is not None:
+        return PROXY_ROUTER.request(req)
     with urlopen(req, timeout=30) as response:
         if response.status == 204:
             return None
@@ -516,7 +595,7 @@ def analyze(posts, context, data, stop=None):
                    "-o", str(result_path), "-"]
         with (Path(folder) / "stderr.log").open("wb") as err:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                    stderr=err, cwd=data, creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0))
+                                    stderr=err, cwd=data, env=network_env(), creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0))
             started = time.monotonic()
             try:
                 proc.stdin.write(prompt.encode("utf-8"))
@@ -602,8 +681,11 @@ def process_batch(store, reports, stop, analyzer=analyze, enrich=enrich_context)
 
 
 def run(data, reports):
+    global PROXY_ROUTER
     store = Store(data)
     with InstanceLock(data / "instance.lock"):
+        candidates = [p.strip() for p in os.environ.get("TIBO_PROXY_CANDIDATES", "").split(",") if p.strip()]
+        PROXY_ROUTER = ProxyRouter(candidates, data / "proxy-route.json") if candidates else None
         (data / "stop.request").unlink(missing_ok=True)
         store.recover()
         store.put_meta(pid=os.getpid(), started_at=utc_now(), stopped_at=None, interval_seconds=INTERVAL)

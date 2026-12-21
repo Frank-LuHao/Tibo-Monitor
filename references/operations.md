@@ -1,6 +1,8 @@
 # 运行与验证
 
 ## 状态与恢复
+模型分析直接继承最近选择的代理，不依赖 FxTwitter 预检成功。外发通知仍保留只读预检及投递不明保护。
+
 
 以同一任务工作目录执行 `scripts/monitor.py status`。系统文件锁对应 `running`；`heartbeat`、`last_poll_ok`、`next_poll_at_utc` 与队列统计辅助判断运行健康。历史 PID、heartbeat 和下次查询时间在停止后可能保留，不代表进程仍在运行。
 
@@ -54,4 +56,5 @@ python -X utf8 -B 'SKILL_DIR/scripts/verify_codex.py' --output-dir 'TASK_DIR/out
 
 额度公告验证用例见 `quota-validation-fixtures.json`，可通过 `verify_codex.py --fixtures` 指定；全部为合成动态，不外发通知。
 
-重置时间通过 `reset_time_zh` 保存并显示在飞书通知中，支持明确时间点和大致范围；无依据时为空。旧分析没有该字段仍可读取，不批量改写或重发历史已发送通知。预告合并查询同时读取对应分析，以免时间字段在队列中丢失。
+代理候选通过 `TIBO_PROXY_CANDIDATES` 指定，例如 `http://127.0.0.1:7897,http://127.0.0.1:7892`；未配置时保留原环境行为。`status.proxy_route` 的 active 为最后选择的代理，available 表示最近一次端到端读取结果，不证明每个外部服务均可达。失败时记录每个候选的错误；不改系统代理或其他任务环境。
+
