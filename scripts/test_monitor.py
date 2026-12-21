@@ -111,6 +111,19 @@ class MonitorTests(unittest.TestCase):
             with self.assertRaises(m.MailDeliveryError):
                 m.network_env(delivery=True)
 
+    def test_paused_feishu_preserves_pending_notification(self):
+        self.store.ingest([post()])
+        result = dict(analysis(), reset_class="quota_change")
+        self.store.finish(post(), result)
+        (self.data / "feishu-paused").touch()
+        with patch.object(m, "send_reset_notification") as sender:
+            self.assertFalse(m.process_reset_notifications(self.store, sender))
+            sender.assert_not_called()
+        self.assertEqual(self.store.notification_stats(), {"pending": 1})
+        (self.data / "feishu-paused").unlink()
+        self.assertTrue(m.process_reset_notifications(self.store, lambda _: None))
+        self.assertEqual(self.store.notification_stats(), {"sent": 1})
+
     def test_success_writes_report_before_completion(self):
         self.store.ingest([post()])
         m.process_batch(self.store, self.data / "reports", threading.Event(),

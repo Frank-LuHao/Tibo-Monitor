@@ -1,6 +1,8 @@
 # 运行与验证
 
 ## 状态与恢复
+在数据目录建立 `feishu-paused` 文件可暂停所有飞书公告投递，保留 pending 队列与原有去重状态；`status.feishu_paused` 和 heartbeat 显示暂停状态。只有用户要求恢复发送时才移除此文件。
+
 模型分析直接继承最近选择的代理，不依赖 FxTwitter 预检成功。外发通知仍保留只读预检及投递不明保护。
 
 异常停止诊断：`monitor.log` 按大小轮转，记录启动 PID/PPID、run_id、SIGTERM/SIGHUP/SIGINT、未捕获异常及线程异常；`lifecycle.json` 保留本次启动与退出原因，`status` 同时展示它。`fault.log` 保存 Python 致命崩溃的线程栈，超过 1 MB 在下次启动轮转。重启发现上次没有退出记录会标为 `previous_run_unclean`，旧版状态则记录 `previous_monitor_no_shutdown`。SIGKILL、断电或整个执行环境被清理可能没有退出日志；缺少记录只能证明未记录正常退出，不能据此判定根因或准确停止时间。

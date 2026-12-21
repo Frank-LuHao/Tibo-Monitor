@@ -425,6 +425,8 @@ def send_reset_notification(rows):
 def process_reset_notifications(store, sender=send_reset_notification):
     if sender is send_reset_notification and not FEISHU_NOTIFY:
         return False
+    if (store.data / "feishu-paused").exists():
+        return False
     now = time.time()
     with store.connect() as db:
         row = db.execute("SELECT n.*,p.analysis FROM reset_notification n JOIN posts p ON p.id=n.post_id "
@@ -809,7 +811,8 @@ def run(data, reports):
                                                        "ppid": os.getppid(), "run_id": lifecycle["run_id"],
                                                        "analyzer_alive": thread.is_alive(), "stats": store.stats(),
                                                        "failure_mail": store.mail_stats(),
-                                                       "reset_notification": store.notification_stats()})
+                                                       "reset_notification": store.notification_stats(),
+                                                       "feishu_paused": (data / "feishu-paused").exists()})
                 stop.wait(2)
         except KeyboardInterrupt:
             lifecycle["exit_reason"] = "KeyboardInterrupt"
@@ -842,7 +845,8 @@ def main():
         store = Store(data)
         value = {"running": is_running(data), "data_directory": str(data),
                  "reports_directory": str(args.reports_dir.resolve()), "stats": store.stats(), "state": store.meta(),
-                 "failure_mail": store.mail_stats(), "reset_notification": store.notification_stats()}
+                 "failure_mail": store.mail_stats(), "reset_notification": store.notification_stats(),
+                 "feishu_paused": (data / "feishu-paused").exists()}
         heartbeat = data / "heartbeat.json"
         if heartbeat.exists():
             value["heartbeat"] = json.loads(heartbeat.read_text(encoding="utf-8"))
