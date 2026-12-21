@@ -68,6 +68,26 @@ class QuotaTests(unittest.TestCase):
             self.finish(ident, kind)
         self.assertEqual(self.store.notification_stats(), {})
 
+    def test_only_pro_relevant_announcements_are_queued(self):
+        for ident, kind, scope in [("100", "quota_change", "excluded"), ("101", "banked_available", "excluded"),
+                                   ("102", "quota_change", "included"), ("103", "announced", "unspecified")]:
+            p, a = post(ident), analysis(ident)
+            a.update(reset_class=kind, evidence_strength="explicit", evidence_post_ids=[ident], pro_scope=scope)
+            self.store.ingest([p])
+            self.store.finish(p, a)
+        with self.store.connect() as db:
+            queued = [r["post_id"] for r in db.execute("SELECT post_id FROM reset_notification ORDER BY post_id")]
+        self.assertEqual(queued, ["102", "103"])
+
+    def test_pro_scope_is_validated_and_optional_for_saved_analyses(self):
+        p, a = self.finish("100", "quota_change")
+        self.assertEqual(m.validate_analyses({"analyses": [a]}, [p], []), [a])
+        a["pro_scope"] = "included"
+        self.assertEqual(m.validate_analyses({"analyses": [a]}, [p], []), [a])
+        a["pro_scope"] = "pro"
+        with self.assertRaises(ValueError):
+            m.validate_analyses({"analyses": [a]}, [p], [])
+
     def test_quota_requires_explicit_available_evidence(self):
         p, a = self.finish("100", "quota_change")
         self.assertEqual(m.validate_analyses({"analyses": [a]}, [p], []), [a])

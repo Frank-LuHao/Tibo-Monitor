@@ -38,7 +38,8 @@ FAILURE_EMAIL = os.environ.get("TIBO_MONITOR_FAILURE_EMAIL", "").strip()
 FEISHU_NOTIFY = os.environ.get("TIBO_MONITOR_FEISHU_NOTIFY", "").strip()
 ANNOUNCEMENT_WINDOW = 300
 PROXY_ROUTER = None
-RESET_CLASSES = {"confirmed", "announced", "quota_change", "discussion", "unrelated", "uncertain"}
+RESET_CLASSES = {"confirmed", "announced", "banked_available", "quota_change", "discussion", "unrelated", "uncertain"}
+PRO_SCOPES = {"included", "excluded", "unspecified"}
 MACOS_BUNDLED_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 
 
@@ -287,16 +288,28 @@ class Store:
         with self.connect() as db:
             rows = db.execute("SELECT raw FROM posts WHERE created<? AND created>=? ORDER BY created DESC LIMIT 60",
                               (first, first - 3 * 86400)).fetchall()
+            # Keep earlier reset announcements when a continuing campaign omits
+            # the product/quota noun. Send original text, not trusted old labels.
+            anchors = []
+            for row in db.execute("SELECT raw,analysis FROM posts WHERE created<? AND created>=? "
+                                  "AND state='done' AND analysis IS NOT NULL ORDER BY created DESC",
+                                  (first, first - 30 * 86400)):
+                if json.loads(row["analysis"]).get("reset_class") in {"announced", "confirmed", "banked_available"}:
+                    anchors.append(json.loads(row["raw"]))
+                    if len(anchors) == 8:
+                        break
         prior = [json.loads(r["raw"]) for r in rows]
         # Retain the nearest posts plus relevant reset announcements further back.
         selected = prior[:12] + [p for p in prior[12:] if re.search(r"reset|landing", p.get("text", ""), re.I)][:8]
-        return list({p["id"]: p for p in selected}.values())
+        return list({p["id"]: p for p in selected + anchors}.values())
 
     def finish(self, post, analysis):
         with self.connect() as db:
             db.execute("UPDATE posts SET state='done',analysis=?,error=NULL WHERE id=?",
                        (json.dumps(analysis, ensure_ascii=False), post["id"]))
-            if analysis["reset_class"] in {"announced", "confirmed", "quota_change"}:
+            # Only Pro personal-plan announcements are wanted; tier-less ones still count.
+            if (analysis["reset_class"] in {"announced", "confirmed", "banked_available", "quota_change"}
+                    and analysis.get("pro_scope") != "excluded"):
                 db.execute("INSERT OR IGNORE INTO reset_notification "
                            "(post_id,reset_class,created,url,queued_at) VALUES(?,?,?,?,?)",
                            (post["id"], analysis["reset_class"], post["created_timestamp"],
@@ -402,11 +415,13 @@ def send_reset_notification(rows):
     analysis = json.loads(latest["analysis"])
     if latest["reset_class"] == "quota_change":
         message = "【Tibo 额度公告】\n" + analysis["summary_zh"]
+    elif latest["reset_class"] == "banked_available":
+        message = "【Tibo Reset】\n" + analysis["summary_zh"] + "\n需主动兑换，不会自动刷新当前额度。"
     elif latest["reset_class"] == "confirmed":
         message = "【Tibo Reset】\nTibo 已确认额度 reset 生效。"
     else:
         message = "【Tibo Reset】\nTibo 宣布额度将 reset。"
-    if latest["reset_class"] in {"announced", "confirmed"}:
+    if latest["reset_class"] in {"announced", "confirmed", "banked_available"}:
         reset_time = analysis.get("reset_time_zh", "").strip()
         if reset_time:
             message += "\n" + reset_time
@@ -431,7 +446,7 @@ def process_reset_notifications(store, sender=send_reset_notification):
     with store.connect() as db:
         row = db.execute("SELECT n.*,p.analysis FROM reset_notification n JOIN posts p ON p.id=n.post_id "
                          "WHERE n.state='pending' AND n.retry_at<=? "
-                         "AND (n.reset_class IN ('confirmed','quota_change') OR n.queued_at<=?) "
+                         "AND (n.reset_class IN ('confirmed','banked_available','quota_change') OR n.queued_at<=?) "
                          "ORDER BY n.created,n.post_id LIMIT 1",
                          (now, now - ANNOUNCEMENT_WINDOW)).fetchone()
         if row is None:
@@ -536,6 +551,8 @@ def compact(post, depth=0):
     if not post:
         return None
     value = {k: post.get(k) for k in ("id", "type", "text", "url", "created_timestamp", "replying_to")}
+    if isinstance(post.get("created_timestamp"), int):
+        value["created_at_utc"] = datetime.fromtimestamp(post["created_timestamp"], timezone.utc).isoformat()
     value["author"] = (post.get("author") or {}).get("screen_name")
     value["has_unread_media"] = bool(post.get("media"))
     if depth < 3 and post.get("quote"):
@@ -565,12 +582,15 @@ def validate_analyses(value, posts, context):
     schema = json.loads((ROOT / "analysis.schema.json").read_text(encoding="utf-8"))
     required = set(schema["properties"]["analyses"]["items"]["required"])
     for item in analyses:
-        # Existing saved analyses may predate the optional timing field.
-        if set(item) not in (required, required - {"reset_time_zh"}):
+        # Existing saved analyses may predate the optional timing and Pro scope fields.
+        optional = {"reset_time_zh", "pro_scope"}
+        if not (required - optional <= set(item) <= required):
             raise ValueError("Invalid analysis fields")
+        if "pro_scope" in item and item["pro_scope"] not in PRO_SCOPES:
+            raise ValueError("Invalid Pro scope")
         if "reset_time_zh" in item and not isinstance(item["reset_time_zh"], str):
             raise ValueError("Invalid reset timing")
-        for field in required - {"evidence_post_ids", "reset_time_zh"}:
+        for field in required - {"evidence_post_ids", "reset_time_zh", "pro_scope"}:
             if not isinstance(item[field], str) or not item[field].strip():
                 raise ValueError("Invalid text field: " + field)
         evidence = item["evidence_post_ids"]
@@ -579,9 +599,9 @@ def validate_analyses(value, posts, context):
             raise ValueError("Analysis cites an unavailable post")
         if item["reset_class"] not in RESET_CLASSES or item["evidence_strength"] not in {"explicit", "contextual", "none"}:
             raise ValueError("Invalid classification")
-        if item["reset_class"] == "quota_change" and item["evidence_strength"] != "explicit":
-            raise ValueError("Quota announcement requires explicit evidence")
-        if item["reset_class"] in {"confirmed", "announced", "quota_change"} and not evidence:
+        if item["reset_class"] in {"quota_change", "banked_available"} and item["evidence_strength"] != "explicit":
+            raise ValueError("Quota or banked-reset announcement requires explicit evidence")
+        if item["reset_class"] in {"confirmed", "announced", "banked_available", "quota_change"} and not evidence:
             raise ValueError("Reset classification has no evidence")
     return analyses
 
@@ -590,7 +610,16 @@ def analyze(posts, context, data, stop=None):
     codex = find_codex()
     stop = stop or threading.Event()
     prompt = (ROOT / "analysis-prompt.txt").read_text(encoding="utf-8")
-    prompt += "\n\nINPUT_JSON:\n" + json.dumps({"posts": [compact(p) for p in posts],
+    by_id = {p["id"]: p for p in context + posts}
+    targets = []
+    for post in posts:
+        value = compact(post)
+        parent = by_id.get((post.get("replying_to") or {}).get("status"))
+        if parent is not None:
+            value["reply_parent"] = compact(parent)
+            value["reply_parent_not_later"] = parent["created_timestamp"] <= post["created_timestamp"]
+        targets.append(value)
+    prompt += "\n\nINPUT_JSON:\n" + json.dumps({"posts": targets,
                                                  "context": [compact(p) for p in context]}, ensure_ascii=False)
     data = Path(data)
     data.mkdir(parents=True, exist_ok=True)

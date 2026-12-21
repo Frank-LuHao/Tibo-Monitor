@@ -6,20 +6,73 @@
       "items": {
         "type": "object",
         "properties": {
-          "post_id": {"type": "string"},
-          "summary_zh": {"type": "string"},
-          "reset_class": {"type": "string", "enum": ["confirmed", "announced", "quota_change", "discussion", "unrelated", "uncertain"]},
-          "evidence_strength": {"type": "string", "enum": ["explicit", "contextual", "none"]},
-          "evidence_post_ids": {"type": "array", "items": {"type": "string"}},
-          "scope_zh": {"type": "string"},
-          "reason_zh": {"type": "string"},
-          "reset_time_zh": {"type": "string"}
+          "post_id": {
+            "type": "string"
+          },
+          "summary_zh": {
+            "type": "string"
+          },
+          "reset_class": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "announced",
+              "discussion",
+              "unrelated",
+              "uncertain",
+              "quota_change",
+              "banked_available"
+            ]
+          },
+          "evidence_strength": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "contextual",
+              "none"
+            ]
+          },
+          "evidence_post_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scope_zh": {
+            "type": "string"
+          },
+          "reason_zh": {
+            "type": "string"
+          },
+          "reset_time_zh": {
+            "type": "string"
+          },
+          "pro_scope": {
+            "type": "string",
+            "enum": [
+              "included",
+              "excluded",
+              "unspecified"
+            ]
+          }
         },
-        "required": ["post_id", "summary_zh", "reset_class", "evidence_strength", "evidence_post_ids", "scope_zh", "reason_zh", "reset_time_zh"],
+        "required": [
+          "post_id",
+          "summary_zh",
+          "reset_class",
+          "evidence_strength",
+          "evidence_post_ids",
+          "scope_zh",
+          "reason_zh",
+          "reset_time_zh",
+          "pro_scope"
+        ],
         "additionalProperties": false
       }
     }
   },
-  "required": ["analyses"],
+  "required": [
+    "analyses"
+  ],
   "additionalProperties": false
 }

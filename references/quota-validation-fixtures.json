@@ -1,16 +1,81 @@
 {
-  "source": "Synthetic quota policy announcements, requests, denials and reset boundaries; no live notifications",
+  "source": "Actual quota announcement plus synthetic policy and reset boundaries; no live notifications",
   "posts": [
     {
-      "id": "200",
       "type": "status",
-      "created_timestamp": 1793200200,
-      "text": "Starting today, weekly usage limits double for Pro and Business. We cancelled the planned Pro reduction; your existing Work and Codex allowance stays the same.",
-      "url": "https://x.com/thsottiaux/status/200",
+      "url": "https://x.com/thsottiaux/status/2115850175868727621",
+      "id": "2115850175868727621",
+      "text": "Day 25/\n\nWe are doubling all usage limits for all Pro 100/200/500 tiers and Business Premium, effective today.\n\nWe heard your kind feedback and won’t be reducing usage limits for Pro 200, so your Work and Codex usage will stay the same. We’re also going to continue offering extended limits for dots for now, and usage of your dot will still continue to be separate from your default usage.\n\nAnd we'll of course also keep shipping better models and other efficiency improvements that increase your effective usage over time.",
+      "raw_text": {
+        "text": "Day 25/\n\nWe are doubling all usage limits for all Pro 100/200/500 tiers and Business Premium, effective today.\n\nWe heard your kind feedback and won’t be reducing usage limits for Pro 200, so your Work and Codex usage will stay the same. We’re also going to continue offering extended limits for dots for now, and usage of your dot will still continue to be separate from your default usage.\n\nAnd we'll of course also keep shipping better models and other efficiency improvements that increase your effective usage over time.",
+        "display_text_range": [
+          0,
+          524
+        ],
+        "facets": [
+          {
+            "type": "bold",
+            "indices": [
+              16,
+              109
+            ]
+          }
+        ]
+      },
       "author": {
         "screen_name": "thsottiaux",
-        "id": "1953337039510003712"
-      }
+        "url": "https://x.com/thsottiaux",
+        "id": "1953337039510003712",
+        "followers": 955767,
+        "following": 76,
+        "likes": 10590,
+        "media_count": 158,
+        "statuses": 3435,
+        "name": "Tibo",
+        "description": "Codex & ChatGPT @OpenAI",
+        "raw_description": {
+          "text": "Codex & ChatGPT @OpenAI",
+          "facets": [
+            {
+              "type": "mention",
+              "indices": [
+                16,
+                23
+              ],
+              "original": "OpenAI",
+              "id": ""
+            }
+          ]
+        },
+        "location": "",
+        "banner_url": "",
+        "avatar_url": "https://pbs.twimg.com/profile_images/2093807917833281537/2yBgpwVV_200x200.jpg",
+        "joined": "Thu Aug 07 06:07:07 +0000 2025",
+        "protected": false,
+        "website": null,
+        "verification": {
+          "verified": true,
+          "verified_at": null,
+          "type": "individual"
+        },
+        "type": "profile"
+      },
+      "replies": 529,
+      "reposts": 150,
+      "likes": 1900,
+      "bookmarks": 123,
+      "quotes": 158,
+      "embed_card": "tweet",
+      "created_at": "Thu Oct 29 16:56:07 +0000 2026",
+      "created_timestamp": 1793292967,
+      "views": 32984,
+      "is_note_tweet": true,
+      "community_note": null,
+      "lang": "en",
+      "replying_to": null,
+      "media": {},
+      "provider": "twitter",
+      "reposted_by": null
     },
     {
       "id": "201",
@@ -114,6 +179,9 @@
   ],
   "context": [],
   "expected_classes": {
+    "2115850175868727621": [
+      "quota_change"
+    ],
     "201": [
       "quota_change"
     ],
@@ -141,9 +209,6 @@
     ],
     "209": [
       "announced"
-    ],
-    "200": [
-      "quota_change"
     ]
   }
 }
